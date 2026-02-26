@@ -1,0 +1,8 @@
+# Replace with your GitHub username/team after forking.
+* @REPLACE_WITH_YOUR_GITHUB_USERNAME
+
+# Require explicit review for IaC and CI changes.
+*.tf @REPLACE_WITH_YOUR_GITHUB_USERNAME
+*.yaml @REPLACE_WITH_YOUR_GITHUB_USERNAME
+*.yml @REPLACE_WITH_YOUR_GITHUB_USERNAME
+.github/workflows/* @REPLACE_WITH_YOUR_GITHUB_USERNAME

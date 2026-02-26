@@ -1,0 +1,188 @@
+name: OpenTofu
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tofu-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    env:
+      TF_IN_AUTOMATION: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup OpenTofu
+        uses: opentofu/setup-opentofu@v1
+        with:
+          tofu_version: 1.8.0
+
+      - name: OpenTofu Format - Check
+        run: tofu fmt -check -recursive
+
+      - name: OpenTofu Init (no backend for PR safety)
+        run: tofu init -backend=false -input=false
+
+      - name: OpenTofu Validate
+        run: tofu validate
+
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: checks
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TF_IN_AUTOMATION: true
+      STACK_CONFIG_PATH: ${{ vars.STACK_CONFIG_PATH || 'stack.yaml' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup OpenTofu
+        uses: opentofu/setup-opentofu@v1
+        with:
+          tofu_version: 1.8.0
+
+      - name: Read secrets from Vault (optional)
+        id: vault
+        if: ${{ secrets.VAULT_ADDR != '' && secrets.VAULT_ROLE != '' && secrets.VAULT_KV_PATH != '' }}
+        uses: hashicorp/vault-action@v3
+        with:
+          url: ${{ secrets.VAULT_ADDR }}
+          method: jwt
+          role: ${{ secrets.VAULT_ROLE }}
+          path: jwt
+          exportToken: false
+          secrets: |
+            ${{ secrets.VAULT_KV_PATH }} OCI_TENANCY_OCID | OCI_TENANCY_OCID ;
+            ${{ secrets.VAULT_KV_PATH }} OCI_USER_OCID | OCI_USER_OCID ;
+            ${{ secrets.VAULT_KV_PATH }} OCI_FINGERPRINT | OCI_FINGERPRINT ;
+            ${{ secrets.VAULT_KV_PATH }} OCI_PRIVATE_KEY | OCI_PRIVATE_KEY ;
+            ${{ secrets.VAULT_KV_PATH }} OCI_REGION | OCI_REGION ;
+            ${{ secrets.VAULT_KV_PATH }} OCI_COMPARTMENT_OCID | OCI_COMPARTMENT_OCID ;
+            ${{ secrets.VAULT_KV_PATH }} CLOUDFLARE_API_TOKEN | CLOUDFLARE_API_TOKEN ;
+            ${{ secrets.VAULT_KV_PATH }} CLOUDFLARE_ZONE_ID | CLOUDFLARE_ZONE_ID ;
+            ${{ secrets.VAULT_KV_PATH }} SSH_PUBLIC_KEY | SSH_PUBLIC_KEY ;
+            ${{ secrets.VAULT_KV_PATH }} OCI_STATE_BUCKET | OCI_STATE_BUCKET ;
+            ${{ secrets.VAULT_KV_PATH }} OCI_STATE_NAMESPACE | OCI_STATE_NAMESPACE ;
+
+      - name: Resolve deployment secrets (Vault first, Secrets fallback)
+        env:
+          VAULT_OCI_TENANCY_OCID: ${{ steps.vault.outputs.OCI_TENANCY_OCID }}
+          VAULT_OCI_USER_OCID: ${{ steps.vault.outputs.OCI_USER_OCID }}
+          VAULT_OCI_FINGERPRINT: ${{ steps.vault.outputs.OCI_FINGERPRINT }}
+          VAULT_OCI_PRIVATE_KEY: ${{ steps.vault.outputs.OCI_PRIVATE_KEY }}
+          VAULT_OCI_REGION: ${{ steps.vault.outputs.OCI_REGION }}
+          VAULT_OCI_COMPARTMENT_OCID: ${{ steps.vault.outputs.OCI_COMPARTMENT_OCID }}
+          VAULT_CLOUDFLARE_API_TOKEN: ${{ steps.vault.outputs.CLOUDFLARE_API_TOKEN }}
+          VAULT_CLOUDFLARE_ZONE_ID: ${{ steps.vault.outputs.CLOUDFLARE_ZONE_ID }}
+          VAULT_SSH_PUBLIC_KEY: ${{ steps.vault.outputs.SSH_PUBLIC_KEY }}
+          VAULT_OCI_STATE_BUCKET: ${{ steps.vault.outputs.OCI_STATE_BUCKET }}
+          VAULT_OCI_STATE_NAMESPACE: ${{ steps.vault.outputs.OCI_STATE_NAMESPACE }}
+          GH_OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
+          GH_OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
+          GH_OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          GH_OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+          GH_OCI_REGION: ${{ secrets.OCI_REGION }}
+          GH_OCI_COMPARTMENT_OCID: ${{ secrets.OCI_COMPARTMENT_OCID }}
+          GH_CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          GH_CLOUDFLARE_ZONE_ID: ${{ secrets.CLOUDFLARE_ZONE_ID }}
+          GH_SSH_PUBLIC_KEY: ${{ secrets.SSH_PUBLIC_KEY }}
+          GH_OCI_STATE_BUCKET: ${{ secrets.OCI_STATE_BUCKET }}
+          GH_OCI_STATE_NAMESPACE: ${{ secrets.OCI_STATE_NAMESPACE }}
+        run: |
+          set -euo pipefail
+
+          write_env_var() {
+            local key="$1"
+            local value="$2"
+            echo "::add-mask::$value"
+            {
+              echo "${key}<<EOF"
+              echo "$value"
+              echo "EOF"
+            } >> "$GITHUB_ENV"
+          }
+
+          resolve_required() {
+            local key="$1"
+            local vault_value="$2"
+            local gh_value="$3"
+            local value="$vault_value"
+            if [ -n "$value" ]; then
+              write_env_var "$key" "$value"
+              return
+            fi
+            if [ -n "$gh_value" ]; then
+              write_env_var "$key" "$gh_value"
+              return
+            fi
+            echo "Missing required secret: ${key}" >&2
+            exit 1
+          }
+
+          resolve_optional() {
+            local key="$1"
+            local vault_value="$2"
+            local gh_value="$3"
+            local value="$vault_value"
+            if [ -z "$value" ]; then
+              value="$gh_value"
+            fi
+            if [ -n "$value" ]; then
+              write_env_var "$key" "$value"
+            fi
+          }
+
+          resolve_required "OCI_TENANCY_OCID" "$VAULT_OCI_TENANCY_OCID" "$GH_OCI_TENANCY_OCID"
+          resolve_required "OCI_USER_OCID" "$VAULT_OCI_USER_OCID" "$GH_OCI_USER_OCID"
+          resolve_required "OCI_FINGERPRINT" "$VAULT_OCI_FINGERPRINT" "$GH_OCI_FINGERPRINT"
+          resolve_required "OCI_PRIVATE_KEY" "$VAULT_OCI_PRIVATE_KEY" "$GH_OCI_PRIVATE_KEY"
+          resolve_required "OCI_REGION" "$VAULT_OCI_REGION" "$GH_OCI_REGION"
+          resolve_required "OCI_COMPARTMENT_OCID" "$VAULT_OCI_COMPARTMENT_OCID" "$GH_OCI_COMPARTMENT_OCID"
+          resolve_required "CLOUDFLARE_API_TOKEN" "$VAULT_CLOUDFLARE_API_TOKEN" "$GH_CLOUDFLARE_API_TOKEN"
+          resolve_required "CLOUDFLARE_ZONE_ID" "$VAULT_CLOUDFLARE_ZONE_ID" "$GH_CLOUDFLARE_ZONE_ID"
+          resolve_required "OCI_STATE_BUCKET" "$VAULT_OCI_STATE_BUCKET" "$GH_OCI_STATE_BUCKET"
+          resolve_required "OCI_STATE_NAMESPACE" "$VAULT_OCI_STATE_NAMESPACE" "$GH_OCI_STATE_NAMESPACE"
+          resolve_optional "SSH_PUBLIC_KEY" "$VAULT_SSH_PUBLIC_KEY" "$GH_SSH_PUBLIC_KEY"
+
+          write_env_var "TF_VAR_oci_tenancy_ocid" "${VAULT_OCI_TENANCY_OCID:-$GH_OCI_TENANCY_OCID}"
+          write_env_var "TF_VAR_oci_user_ocid" "${VAULT_OCI_USER_OCID:-$GH_OCI_USER_OCID}"
+          write_env_var "TF_VAR_oci_fingerprint" "${VAULT_OCI_FINGERPRINT:-$GH_OCI_FINGERPRINT}"
+          write_env_var "TF_VAR_oci_private_key" "${VAULT_OCI_PRIVATE_KEY:-$GH_OCI_PRIVATE_KEY}"
+          write_env_var "TF_VAR_oci_region" "${VAULT_OCI_REGION:-$GH_OCI_REGION}"
+          write_env_var "TF_VAR_oci_compartment_ocid" "${VAULT_OCI_COMPARTMENT_OCID:-$GH_OCI_COMPARTMENT_OCID}"
+          write_env_var "TF_VAR_cloudflare_api_token" "${VAULT_CLOUDFLARE_API_TOKEN:-$GH_CLOUDFLARE_API_TOKEN}"
+          write_env_var "TF_VAR_cloudflare_zone_id" "${VAULT_CLOUDFLARE_ZONE_ID:-$GH_CLOUDFLARE_ZONE_ID}"
+          if [ -n "${VAULT_SSH_PUBLIC_KEY:-$GH_SSH_PUBLIC_KEY}" ]; then
+            write_env_var "TF_VAR_ssh_public_key" "${VAULT_SSH_PUBLIC_KEY:-$GH_SSH_PUBLIC_KEY}"
+          fi
+          write_env_var "TF_VAR_stack_config_path" "$STACK_CONFIG_PATH"
+
+      - name: OpenTofu Init
+        run: |
+          tofu init -input=false \
+            -backend-config="bucket=${OCI_STATE_BUCKET}" \
+            -backend-config="namespace=${OCI_STATE_NAMESPACE}" \
+            -backend-config="region=${OCI_REGION}" \
+            -backend-config="key=terraform.tfstate"
+
+      - name: OpenTofu Plan
+        run: tofu plan -no-color -input=false -out=tfplan
+
+      - name: OpenTofu Apply
+        run: tofu apply -auto-approve -no-color -input=false tfplan

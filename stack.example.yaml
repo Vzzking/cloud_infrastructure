@@ -1,0 +1,47 @@
+# Copy this file to stack.yaml and customize.
+# This YAML is intentionally non-sensitive and safe for public repos.
+
+network:
+  vcn_cidr: "10.0.0.0/16"
+  subnet_cidr: "10.0.1.0/24"
+  # If true, origin is only reachable from Cloudflare IP ranges on origin_tcp_ports.
+  lock_origin_to_cloudflare: true
+  origin_tcp_ports:
+    - 80
+    - 443
+  # Used only when lock_origin_to_cloudflare is false.
+  origin_allowed_cidrs:
+    - "0.0.0.0/0"
+  # Keep SSH closed by default; add your own office/VPN CIDR only if needed.
+  ssh_allowed_cidrs: []
+  enable_icmp: false
+
+instances:
+  web-1:
+    shape: "VM.Standard.A1.Flex"
+    ocpus: 2
+    memory_gbs: 12
+    assign_public_ip: true
+    hostname_label: "web1"
+  web-2:
+    shape: "VM.Standard.A1.Flex"
+    ocpus: 2
+    memory_gbs: 12
+    assign_public_ip: true
+    hostname_label: "web2"
+
+dns:
+  enabled: true
+  records:
+    - name: "web-1"
+      type: "A"
+      # Option 1: direct instance reference (recommended)
+      instance: "web-1"
+      proxied: true # must stay true (enforced by Terraform precondition)
+      ttl: 1
+    - name: "web-2"
+      type: "A"
+      # Option 2: placeholder style, "$server-name" -> instance public IP
+      content: "$web-2"
+      proxied: true
+      ttl: 1
