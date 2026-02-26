@@ -21,7 +21,7 @@ jobs:
       TF_IN_AUTOMATION: true
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup OpenTofu
         uses: opentofu/setup-opentofu@v1
@@ -50,7 +50,7 @@ jobs:
       STACK_CONFIG_PATH: ${{ vars.STACK_CONFIG_PATH || 'stack.yaml' }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Setup OpenTofu
         uses: opentofu/setup-opentofu@v1
