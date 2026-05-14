@@ -60,7 +60,7 @@ jobs:
       - name: Read secrets from Vault (optional)
         id: vault
         if: ${{ secrets.VAULT_ADDR != '' && secrets.VAULT_ROLE != '' && secrets.VAULT_KV_PATH != '' }}
-        uses: hashicorp/vault-action@v3
+        uses: hashicorp/vault-action@v4
         with:
           url: ${{ secrets.VAULT_ADDR }}
           method: jwt
